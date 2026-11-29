@@ -44,3 +44,6 @@ app.*.map.json
 
 # Test reports produced by testcases/run_tests.dart
 testcases/reports/
+
+# Claude Code: local settings and worktrees (machine-specific)
+.claude/
