@@ -70,6 +70,7 @@ class GB_ApiClient {
   }) async {
     return _send(
       () => client.get(Uri.parse(url), headers: _headers(token: token)),
+      retryOnConnectionClosed: true,
     );
   }
 
@@ -128,21 +129,51 @@ class GB_ApiClient {
     );
   }
 
+  /// True for the transport errors that mean the connection dropped before
+  /// any response arrived — chiefly the keep-alive idle-close race, where a
+  /// pooled connection is shut by the server at the moment it is reused. The
+  /// request never reached the application, so a re-send is safe.
+  static bool _isConnectionClosed(Object error) {
+    final message = error.toString().toLowerCase();
+    return message.contains("connection closed before full header") ||
+        message.contains("connection reset by peer") ||
+        message.contains("connection closed while receiving data");
+  }
+
   static Future<Map<String, dynamic>> _send(
-    Future<http.Response> Function() request,
-  ) async {
+    Future<http.Response> Function() request, {
+    bool retryOnConnectionClosed = false,
+  }) async {
     http.Response response;
-    try {
-      response = await request().timeout(_timeout);
-    } on SocketException {
-      throw GB_ApiException(
-        "Can't reach the server. Check that the backend is running and that "
-        "kApiBaseUrl points at it.",
-      );
-    } on TimeoutException {
-      throw GB_ApiException("The server took too long to respond. Try again.");
-    } catch (error) {
-      throw GB_ApiException("Network error: $error");
+    int attempt = 0;
+    while (true) {
+      attempt++;
+      try {
+        response = await request().timeout(_timeout);
+        break;
+      } on SocketException {
+        throw GB_ApiException(
+          "Can't reach the server. Check that the backend is running and that "
+          "kApiBaseUrl points at it.",
+        );
+      } on TimeoutException {
+        throw GB_ApiException(
+          "The server took too long to respond. Try again.",
+        );
+      } catch (error) {
+        // The keep-alive race: the server closed the pooled TCP connection
+        // (its idle timeout) just as we reused it, so the request never
+        // reached the backend and no response came back. One re-send on a
+        // fresh connection clears it. Only idempotent GETs opt in, so a lost
+        // write is never silently repeated.
+        if (retryOnConnectionClosed &&
+            attempt < 2 &&
+            _isConnectionClosed(error)) {
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          continue;
+        }
+        throw GB_ApiException("Network error: $error");
+      }
     }
 
     final decoded = _decodeBody(response);
