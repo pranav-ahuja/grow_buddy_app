@@ -1,0 +1,85 @@
+# Dependencies for running this backend natively in Termux on Android.
+#
+# Why this file exists instead of requirements.txt:
+#
+# Termux's Python reports its platform as `aarch64-linux-android`, while every
+# prebuilt ARM wheel on PyPI is tagged `manylinux_aarch64`. The tags do not
+# match, so pip can never use a prebuilt wheel and compiles everything from
+# source. Most of requirements.txt is pure Python and does not care. Three pins
+# do, and they are the only lines that differ here:
+#
+#   uvicorn[standard] -> uvicorn    (drops three native extras)
+#   bcrypt==4.2.1     -> 3.2.2      (4.x is Rust, 3.2.2 is C)
+#   psycopg[binary]   -> psycopg    (no Android wheel exists for the extra)
+#
+# requirements.txt stays the source of truth: it is what CI, the test suite and
+# the laptop run against. Keep the two files in step when either changes.
+#
+# Install with:
+#   pip install -r requirements-termux.txt
+#
+# See docs/Android_server_porting.md for the Rust toolchain pydantic-core needs.
+
+fastapi==0.115.6
+
+# Deliberately NOT uvicorn[standard]. That extra pulls in uvloop, httptools and
+# watchfiles — all native, none with an Android wheel, and watchfiles is Rust.
+# Plain uvicorn is pure Python (asyncio + h11), which is ample for one phone
+# serving one school, and it drops a long compile for nothing.
+uvicorn==0.34.0
+
+sqlalchemy==2.0.36
+
+# Owns the database schema as of 2026-09-17. A runtime dependency, not a dev
+# one: app/main.py refuses to start against a database whose schema is behind
+# the code, and the test suite builds its own database by running the real
+# migrations.
+alembic==1.14.0
+
+# The one unavoidable compile. pydantic 2.10.4 pins pydantic-core==2.27.2,
+# which is Rust, and FastAPI is built on pydantic — there is no version of this
+# app that does not need it. Budget 15-40 minutes for the build and see the
+# Rust step in docs/Android_server_porting.md.
+pydantic==2.10.4
+pydantic-settings==2.7.0
+
+email-validator==2.2.0
+python-multipart==0.0.20
+
+# bcrypt 4.0.0 replaced the C implementation with Rust. 3.2.2 is the last cffi
+# release and builds with clang in seconds.
+#
+# It is a true drop-in here, not a compromise: app/security.py uses only
+# hashpw, gensalt and checkpw, whose signatures are unchanged, and it catches
+# ValueError on a malformed hash, which 3.2.2 also raises. The output is the
+# same $2b$ format at the same default cost of 12, so every password hash
+# already in the database still verifies and new ones stay readable by the
+# laptop's bcrypt 4.2.1.
+#
+# Checked on 2026-12-12, not assumed: a hash made by 3.2.2 verifies under
+# 4.2.1 and vice versa, both reject a wrong password, and both raise
+# ValueError on a malformed hash. The test suite also passes with this pin
+# (see docs/Android_server_porting.md, Step 4).
+bcrypt==3.2.2
+
+# HS256 only (app/config.py), which PyJWT signs with hmac + hashlib from the
+# standard library. The [crypto] extra, which would drag in `cryptography`
+# (Rust), is not needed.
+pyjwt==2.10.1
+
+# Verifies Google Sign-In ID tokens against Google's public keys. google-auth
+# uses `cryptography` when it is present and falls back to the pure-Python
+# `rsa` backend when it is not, which is the path taken here. Its own
+# dependencies — cachetools, pyasn1, pyasn1-modules, rsa — are all pure Python.
+google-auth==2.37.0
+requests==2.32.3
+
+# Deliberately NOT psycopg[binary]. The binary extra ships prebuilt C
+# extensions for mainstream platforms only; there is no Android wheel, so the
+# extra cannot be satisfied at all.
+#
+# Plain psycopg is the pure-Python implementation: it loads libpq at run time
+# through ctypes. libpq.so comes from `pkg install postgresql`, which is
+# already installed on the phone because the database runs there too. Slower
+# per query than the C implementation, which does not matter at this scale.
+psycopg==3.2.3
