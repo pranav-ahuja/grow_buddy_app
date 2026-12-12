@@ -12,6 +12,7 @@ from app.deps import CurrentUser, DbSession
 from app.models import (
     ACCOUNT_TYPE_TO_ROLE,
     CONTACT_CHANNEL_PHONE,
+    ROLE_PRINCIPAL,
     ContactChangeCode,
     OtpCode,
     User,
@@ -107,6 +108,22 @@ def _token_response(user: User, *, is_new_user: bool = False) -> TokenResponse:
 @router.post("/signup", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 def signup(payload: SignUpRequest, db: DbSession) -> TokenResponse:
     identifier = payload.identifier.strip()
+
+    # The sign-up form only offers teacher and student; a request claiming
+    # principal is one nobody makes through the app. Admin is the account that
+    # deletes classes and removes pupils (phase 5), so letting anyone self-serve
+    # it is a standing hole. It is left open only in development, where the
+    # first admin is created by signing up — the same dev-only latitude
+    # OTP_DEBUG_RETURN takes. A real deployment seeds its first principal
+    # another way; see backend/README.md's production checklist.
+    if (
+        ACCOUNT_TYPE_TO_ROLE[payload.account_type] == ROLE_PRINCIPAL
+        and not settings.is_development
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Principal accounts cannot be created by sign-up.",
+        )
 
     email: str | None = None
     phone: str | None = None
@@ -404,7 +421,22 @@ def update_profile(
     if payload.full_name is not None:
         current_user.full_name = payload.full_name
     if payload.account_type is not None:
-        apply_role(db, current_user, ACCOUNT_TYPE_TO_ROLE[payload.account_type])
+        requested_role = ACCOUNT_TYPE_TO_ROLE[payload.account_type]
+        if current_user.role is None:
+            # The one time this field does its job: a Google or phone sign-up
+            # has no role until the profile screen picks one.
+            apply_role(db, current_user, requested_role)
+        elif requested_role != current_user.role:
+            # The role decides what the whole app lets the account do, so it is
+            # chosen once and never changed here. Without this, any signed-in
+            # teacher could send account_type: 2 and become the principal — the
+            # account that deletes classes and removes pupils since phase 5.
+            # A deliberate role change is an admin act, not a profile edit.
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Your role has already been set and cannot be changed.",
+            )
+        # Already this role: nothing to do.
 
     # Picking "student" after an OTP sign-up is the usual moment a parent's
     # pupils appear.

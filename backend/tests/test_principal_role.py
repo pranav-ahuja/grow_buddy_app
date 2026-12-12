@@ -7,6 +7,8 @@ what is pinned here is that they do not silently inherit a teacher's access on
 the way.
 """
 
+from app.config import settings
+
 SIGNUP = "/api/v1/auth/signup"
 ME = "/api/v1/auth/me"
 CLASSES = "/api/v1/classes"
@@ -169,3 +171,80 @@ def test_teacher_and_student_signups_are_unaffected(client):
     # And a teacher still reaches their own classes.
     token = teacher.json()["access_token"]
     assert client.get(CLASSES, headers=auth(token)).status_code == 200
+
+
+def test_a_teacher_cannot_promote_themselves_to_principal(client):
+    """The sharp half of the self-service-admin hole, closed 2026-12-12.
+
+    account_type on PATCH /auth/me exists to fill a null role once, after a
+    Google or phone sign-up. It must not change a role that is already set —
+    otherwise any signed-in teacher could send account_type: 2 and become the
+    principal, the account that deletes classes and removes pupils since
+    phase 5.
+    """
+    token = client.post(
+        SIGNUP,
+        json={
+            "full_name": "Pranav Ahuja",
+            "identifier": "teacher@example.com",
+            "password": "supersecret123",
+            "account_type": ACCOUNT_TYPE_TEACHER,
+        },
+    ).json()["access_token"]
+
+    response = client.patch(
+        ME, json={"account_type": ACCOUNT_TYPE_PRINCIPAL}, headers=auth(token)
+    )
+
+    assert response.status_code == 403, response.text
+    # And nothing moved: the account is still a teacher.
+    assert client.get(ME, headers=auth(token)).json()["role"] == "teacher"
+
+
+def test_patch_me_accepts_the_role_the_account_already_has(client):
+    """Re-sending the role the account already holds is a no-op, not a change,
+    so it is allowed — the profile screen may send it again without a refusal."""
+    token = client.post(
+        SIGNUP,
+        json={
+            "full_name": "Asha Rao",
+            "identifier": "teacher-again@example.com",
+            "password": "supersecret123",
+            "account_type": ACCOUNT_TYPE_TEACHER,
+        },
+    ).json()["access_token"]
+
+    response = client.patch(
+        ME, json={"account_type": ACCOUNT_TYPE_TEACHER}, headers=auth(token)
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["role"] == "teacher"
+
+
+def test_signup_as_principal_is_refused_outside_development(client, monkeypatch):
+    """Self-service admin is a development-only convenience, like the OTP debug
+    return: it is how the first admin is made on the dev backend. A real
+    deployment refuses it and seeds its first principal another way.
+    """
+    monkeypatch.setattr(settings, "environment", "production")
+
+    refused = client.post(SIGNUP, json=PRINCIPAL)
+    assert refused.status_code == 403, refused.text
+    assert "Principal" in refused.json()["detail"]
+
+    # Teacher and student sign-ups are unaffected by the guard.
+    for account_type, identifier in (
+        (ACCOUNT_TYPE_TEACHER, "prod-teacher@example.com"),
+        (ACCOUNT_TYPE_STUDENT, "prod-student@example.com"),
+    ):
+        ok = client.post(
+            SIGNUP,
+            json={
+                "full_name": "Someone",
+                "identifier": identifier,
+                "password": "supersecret123",
+                "account_type": account_type,
+            },
+        )
+        assert ok.status_code == 201, ok.text
