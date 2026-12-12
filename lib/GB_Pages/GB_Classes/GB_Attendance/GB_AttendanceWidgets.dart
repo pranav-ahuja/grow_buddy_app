@@ -68,10 +68,45 @@ class GB_MarkAttendanceCard extends StatelessWidget {
     super.key,
     required this.buttonLabel,
     required this.onPressed,
+    this.secondaryLabel,
+    this.onSecondaryPressed,
   });
 
   final String buttonLabel;
   final VoidCallback onPressed;
+
+  /// An optional second action stacked under the first — "Download Report"
+  /// beside "Mark Attendance". Both halves must be given to draw it.
+  final String? secondaryLabel;
+  final VoidCallback? onSecondaryPressed;
+
+  Widget _button(String label, VoidCallback onPressed) {
+    return SizedBox(
+      width: 152.0,
+      height: 32.0,
+      child: ElevatedButton(
+        onPressed: onPressed,
+        style: ElevatedButton.styleFrom(
+          backgroundColor: kHomeAccentColor,
+          foregroundColor: kPrimaryColor2,
+          elevation: 0.0,
+          padding: const EdgeInsets.symmetric(horizontal: 12.0),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(kClassTileRadius),
+          ),
+        ),
+        child: Text(
+          label,
+          style: const TextStyle(
+            fontSize: kEventSubtitleTextSize,
+            height: 20.0 / kEventSubtitleTextSize,
+            fontWeight: FontWeight.w500,
+            letterSpacing: 0.1,
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -130,31 +165,11 @@ class GB_MarkAttendanceCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 20.0),
-                SizedBox(
-                  width: 152.0,
-                  height: 32.0,
-                  child: ElevatedButton(
-                    onPressed: onPressed,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: kHomeAccentColor,
-                      foregroundColor: kPrimaryColor2,
-                      elevation: 0.0,
-                      padding: const EdgeInsets.symmetric(horizontal: 12.0),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(kClassTileRadius),
-                      ),
-                    ),
-                    child: Text(
-                      buttonLabel,
-                      style: const TextStyle(
-                        fontSize: kEventSubtitleTextSize,
-                        height: 20.0 / kEventSubtitleTextSize,
-                        fontWeight: FontWeight.w500,
-                        letterSpacing: 0.1,
-                      ),
-                    ),
-                  ),
-                ),
+                _button(buttonLabel, onPressed),
+                if (secondaryLabel != null && onSecondaryPressed != null) ...[
+                  const SizedBox(height: 10.0),
+                  _button(secondaryLabel!, onSecondaryPressed!),
+                ],
               ],
             ),
           ),

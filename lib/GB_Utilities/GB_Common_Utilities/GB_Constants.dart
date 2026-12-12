@@ -104,6 +104,9 @@ const Color kAttendanceSheetGrabberColor = Color(0x6679747E);
 // The design blurs the screen behind the sheet under a 45% white wash. A
 // modal bottom sheet's barrier cannot blur, so only the wash is drawn.
 const Color kAttendanceSheetBarrierColor = Color(0x73FFFFFF);
+// kHomeAccentColor (0xff02685F) at 60% — the download sheet's button while no
+// class is ticked yet, reading as off rather than inviting a pointless tap.
+const Color kAttendanceDownloadDisabledColor = Color(0x9902685F);
 const double kAttendanceCardHeight = 220.0;
 const double kAttendanceIllustrationSize = 144.0;
 const double kAttendanceSheetMaxHeight = 576.0;

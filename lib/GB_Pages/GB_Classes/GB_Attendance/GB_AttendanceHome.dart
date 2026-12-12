@@ -1,5 +1,9 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:grow_buddy_app/GB_Pages/GB_Classes/GB_Attendance/GB_AttendanceClassPicker.dart';
+import 'package:grow_buddy_app/GB_Pages/GB_Classes/GB_Attendance/GB_AttendanceDownloadSheet.dart';
+import 'package:grow_buddy_app/GB_Pages/GB_Classes/GB_Attendance/GB_AttendanceReport.dart';
 import 'package:grow_buddy_app/GB_Pages/GB_Classes/GB_Attendance/GB_AttendanceWidgets.dart';
 import 'package:grow_buddy_app/GB_Pages/GB_Classes/GB_Attendance/GB_MarkAttendanceScreen.dart';
 import 'package:grow_buddy_app/GB_Pages/GB_Classes/GB_ClassModels.dart';
@@ -7,9 +11,14 @@ import 'package:grow_buddy_app/GB_Pages/GB_Classes/GB_ClassStore.dart';
 import 'package:grow_buddy_app/GB_Pages/GB_Classes/GB_StudentStore.dart';
 import 'package:grow_buddy_app/GB_Services/GB_ApiClient.dart';
 import 'package:grow_buddy_app/GB_Services/GB_AttendanceApi.dart';
+import 'package:grow_buddy_app/GB_Services/GB_ClassApi.dart';
+import 'package:grow_buddy_app/GB_Services/GB_DownloadsFile.dart';
 import 'package:grow_buddy_app/GB_Utilities/GB_Common_Utilities/GB_AuthFlow.dart';
 import 'package:grow_buddy_app/GB_Utilities/GB_Common_Utilities/GB_Constants.dart';
 import 'package:grow_buddy_app/GB_Utilities/GB_Common_Utilities/GB_Globals.dart';
+
+/// Whether the report covers one day or a span of them.
+enum _GB_ReportDateMode { single, range }
 
 /// The Attendance tab's app bar: back to Home, and the tab's name.
 class GB_AttendanceAppBar extends StatelessWidget
@@ -66,6 +75,10 @@ class _GB_AttendanceHomeState extends State<GB_AttendanceHome>
     with WidgetsBindingObserver {
   /// Today's register per class. A class missing here could not be read.
   Map<String, GB_Register> _today = {};
+
+  /// True while reports are being fetched and written, which draws a blocking
+  /// overlay so the round cannot be started twice.
+  bool _downloading = false;
 
   bool get _canMark => gIsTeacher();
 
@@ -154,9 +167,177 @@ class _GB_AttendanceHomeState extends State<GB_AttendanceHome>
     }
   }
 
+  /// "Download Report" → tick classes → pick the day(s) → write an .xlsx per
+  /// class into Downloads.
+  Future<void> _downloadReports() async {
+    final List<GB_ClassInfo> classes = GB_ClassStore.classes.value;
+    if (classes.isEmpty) {
+      gShowSnack(context, "There are no classes to download yet.");
+      return;
+    }
+
+    final List<GB_ClassInfo>? selected = await GB_AttendanceDownloadSheet.show(
+      context,
+      classes: classes,
+      countsFor: _countsFor,
+    );
+    if (selected == null || selected.isEmpty || !mounted) return;
+
+    final List<DateTime>? dates = await _pickReportDates();
+    if (dates == null || dates.isEmpty || !mounted) return;
+
+    await _generateAndSave(selected, dates);
+  }
+
+  /// Asks for a single day or a span, then returns every date it covers, or
+  /// null if the teacher backed out. A year back is as far as the register
+  /// itself looks.
+  Future<List<DateTime>?> _pickReportDates() async {
+    final _GB_ReportDateMode? mode = await showDialog<_GB_ReportDateMode>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text("Download report for"),
+        content: const Text("Pick a single day, or a range of days."),
+        actions: [
+          TextButton(
+            onPressed: () =>
+                Navigator.of(context).pop(_GB_ReportDateMode.single),
+            child: const Text("A single date"),
+          ),
+          TextButton(
+            onPressed: () =>
+                Navigator.of(context).pop(_GB_ReportDateMode.range),
+            child: const Text("A date range"),
+          ),
+        ],
+      ),
+    );
+    if (mode == null || !mounted) return null;
+
+    final DateTime today = gToday();
+    final DateTime first = DateTime(today.year - 1, today.month, today.day);
+
+    if (mode == _GB_ReportDateMode.single) {
+      final DateTime? picked = await showDatePicker(
+        context: context,
+        initialDate: today,
+        firstDate: first,
+        lastDate: today,
+      );
+      return picked == null
+          ? null
+          : <DateTime>[DateTime(picked.year, picked.month, picked.day)];
+    }
+
+    final DateTimeRange? range = await showDateRangePicker(
+      context: context,
+      firstDate: first,
+      lastDate: today,
+      initialDateRange: DateTimeRange(start: today, end: today),
+    );
+    if (range == null) return null;
+
+    // Walk the span a calendar day at a time. DateTime(.. day + 1) normalises,
+    // so this does not drift an hour either way across a daylight-saving edge.
+    final List<DateTime> days = <DateTime>[];
+    DateTime day = DateTime(range.start.year, range.start.month, range.start.day);
+    final DateTime end = DateTime(range.end.year, range.end.month, range.end.day);
+    while (!day.isAfter(end)) {
+      days.add(day);
+      day = DateTime(day.year, day.month, day.day + 1);
+    }
+    return days;
+  }
+
+  /// Fetches each class's register for each date, builds its workbook, and
+  /// writes it to Downloads as `<class name>.xlsx`.
+  Future<void> _generateAndSave(
+    List<GB_ClassInfo> classes,
+    List<DateTime> dates,
+  ) async {
+    setState(() => _downloading = true);
+    final String token = gRequireToken();
+    final List<String> saved = <String>[];
+    String? failure;
+
+    try {
+      for (final GB_ClassInfo classInfo in classes) {
+        // One class's dates side by side; classes stay sequential so a wide
+        // range over many classes does not open every request at once.
+        final List<GB_Register> registers = await Future.wait(
+          dates.map(
+            (DateTime date) => GB_AttendanceApi.classRegister(
+              token: token,
+              classId: classInfo.id,
+              date: date,
+            ),
+          ),
+        );
+
+        final List<GB_Student> students =
+            GB_StudentStore.inClass(classInfo.id);
+        final List<GB_ReportDay> days = <GB_ReportDay>[];
+        for (int i = 0; i < dates.length; i++) {
+          final GB_Register register = registers[i];
+          days.add(
+            GB_ReportDay(
+              sheetName: GB_ClassApi.formatDate(dates[i]),
+              rows: students
+                  .map(
+                    (GB_Student student) => GB_ReportRow(
+                      rollNumber: student.rollNumber,
+                      name: student.name,
+                      // The register carries only who was marked; anyone else
+                      // on that day reads as Absent.
+                      status: register[student.studentId] ??
+                          GB_AttendanceStatus.absent,
+                    ),
+                  )
+                  .toList(),
+            ),
+          );
+        }
+
+        final Uint8List bytes =
+            Uint8List.fromList(GB_AttendanceReport.buildWorkbook(days));
+        saved.add(
+          await GB_DownloadsFile.save(
+            fileName: "${_safeFileName(classInfo.name)}.xlsx",
+            bytes: bytes,
+          ),
+        );
+      }
+    } on GB_ApiException catch (error) {
+      failure = error.message;
+    } on GB_DownloadException catch (error) {
+      failure = error.message;
+    } finally {
+      if (mounted) setState(() => _downloading = false);
+    }
+
+    if (!mounted) return;
+    if (failure != null) {
+      gShowSnack(context, failure);
+    } else if (saved.length == 1) {
+      gShowSnack(context, "Saved ${saved.first} to Downloads.");
+    } else {
+      gShowSnack(context, "Saved ${saved.length} reports to Downloads.");
+    }
+  }
+
+  /// Keeps a class name safe as a file name: the characters a file system
+  /// forbids become underscores, and a name that empties out falls back.
+  String _safeFileName(String name) {
+    final String cleaned =
+        name.replaceAll(RegExp(r'[\\/:*?"<>|]'), "_").trim();
+    return cleaned.isEmpty ? "class" : cleaned;
+  }
+
   @override
   Widget build(BuildContext context) {
-    return RefreshIndicator(
+    return Stack(
+      children: <Widget>[
+        RefreshIndicator(
       onRefresh: _refresh,
       color: kHomeAccentColor,
       child: ValueListenableBuilder<List<GB_ClassInfo>>(
@@ -176,6 +357,8 @@ class _GB_AttendanceHomeState extends State<GB_AttendanceHome>
                 GB_MarkAttendanceCard(
                   buttonLabel: _canMark ? "Mark Attendance" : "View Attendance",
                   onPressed: _pickClass,
+                  secondaryLabel: "Download Report",
+                  onSecondaryPressed: _downloadReports,
                 ),
                 const SizedBox(height: 32.0),
                 Text(
@@ -210,6 +393,16 @@ class _GB_AttendanceHomeState extends State<GB_AttendanceHome>
           );
         },
       ),
+        ),
+        if (_downloading) ...[
+          const Positioned.fill(
+            child: ModalBarrier(color: Color(0x66000000), dismissible: false),
+          ),
+          const Center(
+            child: CircularProgressIndicator(color: kHomeAccentColor),
+          ),
+        ],
+      ],
     );
   }
 }

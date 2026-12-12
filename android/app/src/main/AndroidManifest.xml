@@ -3,6 +3,11 @@
          builds too. (src/debug/AndroidManifest.xml declares it separately for
          the Flutter tooling's own use during development.) -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Only the pre-Android-10 fallback in MainActivity.saveToDownloads writes
+         to the public Downloads folder directly. On API 29+ the save goes
+         through MediaStore and needs no permission, so this is capped at 28. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28"/>
 
     <application
         android:label="grow_buddy_app"
